@@ -5,7 +5,7 @@ Run these commands from the directory containing this Dockerfile.
 ```sh
 docker build -t exposure-s2 .
 docker run -d --name exposure-s2 -e PORT=8080 -p 127.0.0.1:8080:8080 exposure-s2
-curl --fail --retry 10 --retry-connrefused --retry-delay 1 http://127.0.0.1:8080/health
+curl --fail --retry 10 --retry-all-errors --retry-delay 1 http://127.0.0.1:8080/health
 ```
 
 Wait for HTTP 200 from the health check before sending requests. The image uses
