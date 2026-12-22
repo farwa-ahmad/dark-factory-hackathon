@@ -19,6 +19,8 @@ header>div{height:76px}
 .status{font-size:13px;color:var(--muted);gap:8px}
 .status:before,.badge:before{content:"";width:7px;height:7px;background:currentColor;border-radius:50%}
 .active .status{color:#117253}
+.stale .status,.stale #feedback{color:#874804}
+.stale #feedback{background:#fff0d7;padding:12px 16px;border-radius:8px}
 main{padding:34px 0 60px}
 h1,h2,p{margin:0}
 h1{font-size:clamp(34px,4.2vw,58px);letter-spacing:-.052em;line-height:1.1;font-weight:620}
@@ -178,12 +180,12 @@ const byId = id => document.getElementById(id);
 const fleet = byId("fleet"), rows = byId("rows"), token = byId("token");
 const filter = byId("ecosystem"), feedback = byId("feedback"), error = byId("error");
 const metrics = document.querySelectorAll(".metric strong");
-let sequence = 0, controller, expiry;
+let sequence = 0, controller, expiry, loadedFilter = "";
 
 function clearFleet() {
   clearTimeout(expiry);
   fleet.hidden = true;
-  document.body.classList.remove("active");
+  document.body.classList.remove("active", "stale");
   rows.replaceChildren();
   metrics.forEach(el => el.textContent = "");
   byId("status").textContent = "Disconnected";
@@ -226,11 +228,12 @@ async function loadFleet() {
   const timer = setTimeout(() => request.abort(), 6000);
   const ecosystem = filter.value, value = token.value;
   error.hidden = true;
+  document.body.classList.remove("stale");
   feedback.textContent = fleet.hidden ? "Opening fleet…" : "Updating fleet…";
   byId("status").textContent = "Loading";
-  rows.replaceChildren();
-  byId("count").textContent = "Loading exposures…";
-  byId("empty").hidden = true;
+  // Keep the last complete view for recovery, but never show it under a different filter.
+  rows.hidden = byId("count").hidden = ecosystem !== loadedFilter;
+  byId("empty").hidden = rows.hidden || rows.childElementCount > 0;
   async function read(path) {
     const res = await fetch(path, {headers: {Authorization: "Bearer " + value},
       signal: request.signal, cache: "no-store"});
@@ -239,16 +242,19 @@ async function loadFleet() {
     return res.json();
   }
   try {
-    if (!value) throw new Error("token");
+    if (!value || /[^\t\x20-\x7e\x80-\xff]/.test(value)) throw new Error("token");
     const summary = await read("/summary");
     if (id !== sequence) return;
     const page = await read("/exposures?limit=50" + (ecosystem ? "&ecosystem=" + ecosystem : ""));
     if (id !== sequence) return;
+    const nextRows = page.exposures.map(exposureRow);
     metrics.forEach(el => {
       const name = el.dataset.testid.slice(8).replaceAll("-", "_");
       el.textContent = summary[name];
     });
-    rows.replaceChildren(...page.exposures.map(exposureRow));
+    loadedFilter = ecosystem;
+    rows.replaceChildren(...nextRows);
+    rows.hidden = byId("count").hidden = false;
     const n = page.exposures.length;
     byId("count").textContent = page.has_more ? "Showing the first 50 results" :
       n + (n === 1 ? " result" : " results");
@@ -262,15 +268,28 @@ async function loadFleet() {
     fleet.hidden = false;
     expiry = setTimeout(() => {
       if (id !== sequence) return;
+      document.body.classList.add("stale");
       feedback.textContent = "This snapshot is over a minute old. Refresh to check for changes.";
       byId("status").textContent = "Refresh needed";
     }, 60000);
   } catch (exc) {
     if (id !== sequence) return;
-    clearFleet();
-    error.textContent = exc.message === "token" ? "Use a valid operations token to open this fleet." :
-      "Fleet unavailable. Check your connection and select Open fleet to retry.";
-    error.hidden = false;
+    if (exc.message === "token") {
+      clearFleet();
+      error.textContent = "Use a valid operations token to open this fleet.";
+      error.hidden = false;
+      return;
+    }
+    document.body.classList.add("stale");
+    byId("status").textContent = fleet.hidden ? "Unavailable" : "Out of date";
+    if (fleet.hidden) {
+      feedback.textContent = "Fleet unavailable. Check your connection and select Open fleet to retry.";
+    } else {
+      filter.value = loadedFilter;
+      rows.hidden = byId("count").hidden = false;
+      byId("empty").hidden = rows.childElementCount > 0;
+      feedback.textContent = "Update failed. The last loaded view is out of date. Select Refresh to retry.";
+    }
   } finally {
     clearTimeout(timer);
   }
