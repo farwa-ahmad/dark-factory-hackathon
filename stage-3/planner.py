@@ -64,8 +64,14 @@ def _wait(day, windows, freezes):
     return start - day + min((w - start) % 7 for w in windows)
 
 
+class _NeedPropagation(Exception):
+    """Switch from local constraint checks to the full solver."""
+
+
 class Plan:
-    """Search only packages forced to move by a broken requirement."""
+    """Try local repairs first, then propagate constraints for hard cases."""
+
+    LOCAL_TRIALS = 64
 
     def __init__(self, slots, releases, yanked, requires):
         self.left = slots
@@ -85,18 +91,28 @@ class Plan:
                                 bisect_left(values, order(q[0], high)) if high else len(values))
                 self.edges[p, i] = edges
         self.running = {}
+        self.base = {}
+        self.incoming = {}
+        self.near = {}
+        self.memo = defaultdict(dict)
         self.domains = {}
         self.free = defaultdict(int)
         self.allowed = {p: sum(1 << i for i in indices)
                         for p, indices in self.available.items()}
+        self.links = None
+        self.requires_mask = defaultdict(dict)
+        self.client_masks = {}
+        for (p, i), edges in self.edges.items():
+            for q in edges:
+                self.requires_mask[p][q] = self.requires_mask[p].get(q, 0) | (1 << i)
+
+    def _build_links(self):
         self.links = defaultdict(dict)
-        self.missing = defaultdict(dict)
         # Build compatibility tables once for the fleet. Each row maps one
         # source version to all permitted partner versions, in both directions.
         changes = defaultdict(lambda: defaultdict(int))
         for (p, i), edges in self.edges.items():
             for q, (lo, hi) in edges.items():
-                self.missing[p][q] = self.missing[p].get(q, 0) | (1 << i)
                 if q not in self.keys:
                     continue
                 if q not in self.links[p]:
@@ -117,72 +133,189 @@ class Plan:
 
     def register(self, did, packages):
         running = self.running[did] = {}
-        domains = self.domains[did] = {}
+        self.domains[did] = {}
+        incoming = self.incoming[did] = defaultdict(list)
         for p, v in packages.items():
             i = running[p] = bisect_left(self.keys[p], order(p[0], v))
-            newer = self.allowed[p] & (-2 << i)
-            for q, mask in self.missing[p].items():
-                if q not in packages:
-                    newer &= ~mask
-            domains[p] = newer | (1 << i)
+            for q, bounds in self.edges[p, i].items():
+                incoming[q].append((p, bounds))
 
-    def find(self, did, root, targets, limit):
+    def _newer(self, did, p):
+        """Mask of unyanked upgrades whose prerequisites are all installed."""
+        cache = self.domains[did]
+        if p not in cache:
+            running = self.running[did]
+            mask = self.allowed[p] & (-2 << running[p])
+            for q, invalid in self.requires_mask[p].items():
+                if q not in running:
+                    mask &= ~invalid
+            cache[p] = mask
+        return cache[p]
+
+    def _clients(self, client, dependency, index):
+        """Client releases that tolerate the chosen dependency version."""
+        key = client, dependency, index
+        if key not in self.client_masks:
+            # Only inspect versions that actually mention this dependency.
+            bits = self.requires_mask[client][dependency]
+            allowed = self.allowed[client]
+            while bits:
+                bit = bits & -bits
+                lo, hi = self.edges[client, bit.bit_length() - 1][dependency]
+                if not lo <= index < hi:
+                    allowed &= ~bit
+                bits ^= bit
+            self.client_masks[key] = allowed
+        return self.client_masks[key]
+
+    def _alone(self, did, p, i):
         running = self.running[did]
         fixed = self.selected[did]
-        if root in fixed or not targets or not limit:
+        for q, (lo, hi) in self.edges[p, i].items():
+            if not lo <= fixed.get(q, running[q]) < hi:
+                return False
+        for q, (lo, hi) in self.incoming[did].get(p, ()):
+            if q not in fixed and not lo <= i < hi:
+                return False
+        for q, j in fixed.items():
+            bound = self.edges[q, j].get(p)
+            if bound and not bound[0] <= i < bound[1]:
+                return False
+        return True
+
+    def find(self, did, root, targets, limit):
+        if root in self.selected[did] or not targets or not limit:
             return None
         if not self.left and not self.free[root]:
             return None
-        # Fast path for single-upgrade walks, including preventive changes.
-        if limit == 1:
-            for i in targets:
-                if not self.left and not self.free[root] & (1 << i):
-                    continue
-                if not self.domains[did][root] & (1 << i):
-                    continue
-                if all(rows[i] & (1 << fixed.get(q, running[q]))
-                       for q, rows in self.links[root].items() if q in running):
+        allowed = self._newer(did, root)
+        if not self.left:
+            allowed &= self.free[root]
+        if not allowed:
+            return None
+        # Preserve the caller's preference order, including oldest-first
+        # when walking single upgrades for the starting policy.
+        for i in targets:
+            if allowed & (1 << i):
+                if self._alone(did, root, i):
                     return {root: i}
+                if limit > 1:
+                    break
+        else:
             return None
 
-        # Other connected components can keep their current valid plan.
-        domains = {root: self.domains[did][root] & sum(1 << i for i in targets)}
+        options = [i for i in targets if allowed & (1 << i)]
+        try:
+            return self._local(did, root, options, limit)
+        except _NeedPropagation:
+            # Restart with every candidate. Exhausting local trials says
+            # nothing about whether the requested upgrade is feasible.
+            return self._exact(did, root, options, limit)
+
+    def _local(self, did, root, targets, limit):
+        running = self.running[did]
+        fixed = self.selected[did]
+        incoming = self.incoming[did]
+        extra = {}
+        trials = self.LOCAL_TRIALS
+
+        def compatible(p, i):
+            for moved in (fixed, extra):
+                for q, j in moved.items():
+                    bound = self.edges[q, j].get(p)
+                    if bound and not bound[0] <= i < bound[1]:
+                        return False
+            return True
+
+        def search(p, options, budget, pending):
+            nonlocal trials
+            for i in options:
+                trials -= 1
+                if trials < 0:
+                    raise _NeedPropagation
+                cost = 0 if self.free[p] & (1 << i) else 1
+                if cost > budget:
+                    continue
+                # Check requirements on p from previously selected releases.
+                if not compatible(p, i):
+                    continue
+                todo = pending.copy()
+                # A broken edge touching a chosen release forces its other
+                # endpoint to move. Intersect all bounds on forced targets.
+                for q, (lo, hi) in self.edges[p, i].items():
+                    j = extra.get(q, fixed.get(q, running[q]))
+                    if lo <= j < hi:
+                        continue
+                    if q in extra or q in fixed or j >= hi:
+                        break
+                    choices = todo.get(q)
+                    if choices is None:
+                        choices = self._newer(did, q)
+                    choices &= (1 << hi) - (1 << lo)
+                    if not choices:
+                        break
+                    todo[q] = choices
+                else:
+                    for q, (lo, hi) in incoming.get(p, ()):
+                        if q not in extra and q not in fixed and not lo <= i < hi:
+                            if q not in todo:
+                                todo[q] = self._newer(did, q)
+                            todo[q] &= self._clients(q, p, i)
+                    if not todo:
+                        return {**extra, p: i}
+                    if len(extra) + 1 + len(todo) > limit:
+                        continue
+                    remaining = budget - cost
+                    if len(todo) > remaining and sum(
+                            not mask & self.free[q] for q, mask in todo.items()) > remaining:
+                        continue
+                    q = min(todo, key=lambda k: todo[k].bit_count())
+                    bits = todo.pop(q)
+                    if not remaining:
+                        bits &= self.free[q]
+                    if not bits:
+                        continue
+                    extra[p] = i
+                    choices = (j for j in range(bits.bit_length() - 1, -1, -1)
+                               if bits & (1 << j))
+                    result = search(q, choices, remaining, todo)
+                    if result:
+                        return result
+                    del extra[p]
+            return None
+
+        return search(root, targets, self.left, {})
+
+    def _exact(self, did, root, targets, limit):
+        if self.links is None:
+            self._build_links()
+        running = self.running[did]
+        fixed = self.selected[did]
+        if did not in self.near:
+            self.near[did] = {
+                p: [(q, rows, self.memo[p, q]) for q, rows in self.links[p].items()
+                    if q in running] for p in running
+            }
+        stay = {p: 1 << running[p] for p in running}
+        start = self.base.get(did)
+        if start is None:
+            start = {p: 1 << fixed[p] if p in fixed else stay[p] | self._newer(did, p)
+                     for p in running}
+            if not self._settle(did, start, stay, list(start)):
+                return None
+            self.base[did] = start
+        domains = start.copy()
+        domains[root] &= sum(1 << i for i in targets)
         if not domains[root]:
             return None
-        stack = [root]
-        while stack:
-            p = stack.pop()
-            for q in self.links[p]:
-                if q in running and q not in domains:
-                    domains[q] = 1 << fixed[q] if q in fixed else self.domains[did][q]
-                    stack.append(q)
-        stay = {p: 1 << running[p] for p in domains}
         free = {p: self.free[p] | stay[p] for p in domains}
 
         def solve(values, queue):
             # Arc consistency. Two unchanged endpoints can keep a broken
             # requirement, but any changed endpoint must satisfy both sides.
             while True:
-                while queue:
-                    p = queue.pop()
-                    mask = values[p]
-                    for q, rows in self.links[p].items():
-                        if q not in values:
-                            continue
-                        other = values[q]
-                        support = stay[q] if mask & stay[p] else 0
-                        bits = mask
-                        while bits and support & other != other:
-                            i = bits.bit_length() - 1
-                            support |= rows[i]
-                            bits ^= 1 << i
-                        reduced = other & support
-                        if not reduced:
-                            return None
-                        if reduced != other:
-                            values[q] = reduced
-                            queue.append(q)
-
+                if not self._settle(did, values, stay, queue):
+                    return None
                 forced = [p for p, m in values.items() if p not in fixed and not m & stay[p]]
                 paid = sum(not values[p] & free[p] for p in forced)
                 if paid > self.left or len(forced) > limit:
@@ -221,9 +354,37 @@ class Plan:
                         return result
             return None
 
-        return solve(domains, list(domains))
+        return solve(domains, [root])
+
+    def _settle(self, did, values, stay, queue):
+        near = self.near[did]
+        waiting = set(queue)
+        while waiting:
+            p = waiting.pop()
+            mask = values[p]
+            still = mask & stay[p]
+            for q, rows, cache in near[p]:
+                other = values[q]
+                support = cache.get(mask)
+                if support is None:
+                    support, bits = 0, mask
+                    while bits:
+                        low = bits & -bits
+                        support |= rows[low.bit_length() - 1]
+                        bits ^= low
+                    cache[mask] = support
+                if other & ~support:
+                    reduced = other & (support | stay[q]) if still else other & support
+                    if reduced != other:
+                        if not reduced:
+                            return False
+                        values[q] = reduced
+                        waiting.add(q)
+        queue.clear()
+        return True
 
     def add(self, did, moves):
+        self.base.pop(did, None)
         for p, i in moves.items():
             if p[0] == "plain" or (p, i) not in self.opened:
                 self.left -= 1
@@ -273,6 +434,7 @@ def choose_upgrades(day, slots, deployments, releases, advisories, exposures,
             if pos >= latest:
                 continue
             current, mask = states[pos]
+            bundle = None
             if mask:
                 # Prefer newest on ties. Count new exposures against the gain.
                 if pos not in choices:
@@ -303,7 +465,7 @@ def choose_upgrades(day, slots, deployments, releases, advisories, exposures,
                 continue
 
             group = (package, index, did if eco == "plain" else "")
-            groups[group].append((did, options))
+            groups[group].append((did, options, bundle))
             benefits[group] += criticality * gain
             if mask:
                 required.add(group)
@@ -317,7 +479,12 @@ def choose_upgrades(day, slots, deployments, releases, advisories, exposures,
         package = group[0]
         if not plan.left and package[0] == "plain":
             continue
-        for did, options in sorted(groups[group]):
+        for did, options, bundle in sorted(groups[group]):
+            # Ranking ran against an empty plan. With no local changes,
+            # a previously valid set still fits if its full cost fits.
+            if bundle and not plan.selected[did] and len(bundle) <= plan.left:
+                plan.add(did, bundle)
+                continue
             limit = len(plan.running[did]) if group in required else 1
             moves = plan.find(did, package, options, limit)
             if moves:
