@@ -85,114 +85,151 @@ class Plan:
                                 bisect_left(values, order(q[0], high)) if high else len(values))
                 self.edges[p, i] = edges
         self.running = {}
-        self.incoming = {}
+        self.domains = {}
+        self.free = defaultdict(int)
+        self.allowed = {p: sum(1 << i for i in indices)
+                        for p, indices in self.available.items()}
+        self.links = defaultdict(dict)
+        self.missing = defaultdict(dict)
+        # Build compatibility tables once for the fleet. Each row maps one
+        # source version to all permitted partner versions, in both directions.
+        changes = defaultdict(lambda: defaultdict(int))
+        for (p, i), edges in self.edges.items():
+            for q, (lo, hi) in edges.items():
+                self.missing[p][q] = self.missing[p].get(q, 0) | (1 << i)
+                if q not in self.keys:
+                    continue
+                if q not in self.links[p]:
+                    for a, b in ((p, q), (q, p)):
+                        self.links[a][b] = [(1 << len(self.keys[b])) - 1] * len(self.keys[a])
+                self.links[p][q][i] &= (1 << hi) - (1 << lo)
+                # Reverse constraints exclude i outside [lo, hi).
+                delta = changes[q, p]
+                delta[0] ^= 1 << i
+                delta[lo] ^= 1 << i
+                delta[hi] ^= 1 << i
+        for (p, q), delta in changes.items():
+            excluded = 0
+            rows = self.links[p][q]
+            for i in range(len(rows)):
+                excluded ^= delta.get(i, 0)
+                rows[i] &= ~excluded
 
     def register(self, did, packages):
         running = self.running[did] = {}
-        incoming = self.incoming[did] = defaultdict(list)
+        domains = self.domains[did] = {}
         for p, v in packages.items():
             i = running[p] = bisect_left(self.keys[p], order(p[0], v))
-            for q, bounds in self.edges[p, i].items():
-                incoming[q].append((p, bounds))
+            newer = self.allowed[p] & (-2 << i)
+            for q, mask in self.missing[p].items():
+                if q not in packages:
+                    newer &= ~mask
+            domains[p] = newer | (1 << i)
 
     def find(self, did, root, targets, limit):
         running = self.running[did]
         fixed = self.selected[did]
-        if root in fixed:
+        if root in fixed or not targets or not limit:
             return None
-        extra = {}
-        incoming = self.incoming[did]
-
-        def domain(q):
-            # A new release must satisfy both directions of every edge
-            # between it and the versions already committed in this branch.
-            low, high = running[q] + 1, len(self.keys[q])
-            for moved in (fixed, extra):
-                for other, j in moved.items():
-                    bounds = self.edges[other, j].get(q)
-                    if bounds:
-                        low, high = max(low, bounds[0]), min(high, bounds[1])
-            for j in reversed(self.available[q]):
-                if j < low:
-                    break
-                if j >= high:
+        if not self.left and not self.free[root]:
+            return None
+        # Fast path for single-upgrade walks, including preventive changes.
+        if limit == 1:
+            for i in targets:
+                if not self.left and not self.free[root] & (1 << i):
                     continue
-                for r, (a, b) in self.edges[q, j].items():
-                    if r not in running:
-                        break
-                    v = extra.get(r, fixed.get(r))
-                    if v is not None and not a <= v < b:
-                        break
-                else:
-                    yield j
-
-        def search(p, options, budget, pending):
-            if len(extra) >= limit:
-                return None
-            for i in options:
-                cost = int(p[0] == "plain" or (p, i) not in self.opened)
-                if cost > budget:
+                if not self.domains[did][root] & (1 << i):
                     continue
-                # All already chosen releases are immutable in this branch.
-                # A violated edge touching one forces its other endpoint.
-                extra[p] = i
-                todo = pending.copy()
-                valid = True
-                for q, (low, high) in self.edges[p, i].items():
-                    if q not in running:
-                        valid = False
-                        break
-                    j = extra.get(q, fixed.get(q, running[q]))
-                    if not low <= j < high:
-                        if q in extra or q in fixed or j >= high:
-                            valid = False
-                            break
-                        todo[q] = None
-                if valid:
-                    for q, (low, high) in incoming.get(p, ()):
-                        if q not in fixed and q not in extra and not low <= i < high:
-                            todo[q] = None
-                    # Changed clients may impose different bounds from the scan.
-                    for moved in (fixed, extra):
-                        for q, j in moved.items():
-                            bound = self.edges[q, j].get(p)
-                            if bound and not bound[0] <= i < bound[1]:
-                                valid = False
-                                break
-                if valid:
-                    if not todo:
-                        return extra.copy()
-                    remaining = budget - cost
-                    if len(todo) + len(extra) <= limit:
-                        # Each forced package needs a distinct slot unless
-                        # another deployment already paid for a usable target.
-                        minimum = 0
-                        smallest = None
-                        for q in todo:
-                            choices = list(domain(q))
-                            if not choices:
-                                break
-                            if q[0] == "plain" or not any((q, j) in self.opened for j in choices):
-                                minimum += 1
-                            if minimum > remaining:
-                                break
-                            if smallest is None or len(choices) < len(smallest):
-                                next_package, smallest = q, choices
+                if all(rows[i] & (1 << fixed.get(q, running[q]))
+                       for q, rows in self.links[root].items() if q in running):
+                    return {root: i}
+            return None
+
+        # Other connected components can keep their current valid plan.
+        domains = {root: self.domains[did][root] & sum(1 << i for i in targets)}
+        if not domains[root]:
+            return None
+        stack = [root]
+        while stack:
+            p = stack.pop()
+            for q in self.links[p]:
+                if q in running and q not in domains:
+                    domains[q] = 1 << fixed[q] if q in fixed else self.domains[did][q]
+                    stack.append(q)
+        stay = {p: 1 << running[p] for p in domains}
+        free = {p: self.free[p] | stay[p] for p in domains}
+
+        def solve(values, queue):
+            # Arc consistency. Two unchanged endpoints can keep a broken
+            # requirement, but any changed endpoint must satisfy both sides.
+            while True:
+                while queue:
+                    p = queue.pop()
+                    mask = values[p]
+                    for q, rows in self.links[p].items():
+                        if q not in values:
+                            continue
+                        other = values[q]
+                        support = stay[q] if mask & stay[p] else 0
+                        bits = mask
+                        while bits and support & other != other:
+                            i = bits.bit_length() - 1
+                            support |= rows[i]
+                            bits ^= 1 << i
+                        reduced = other & support
+                        if not reduced:
+                            return None
+                        if reduced != other:
+                            values[q] = reduced
+                            queue.append(q)
+
+                forced = [p for p, m in values.items() if p not in fixed and not m & stay[p]]
+                paid = sum(not values[p] & free[p] for p in forced)
+                if paid > self.left or len(forced) > limit:
+                    return None
+                # At capacity every nonmandatory choice must be free.
+                if paid == self.left or len(forced) == limit:
+                    for p, m in values.items():
+                        if p in fixed:
+                            continue
+                        if len(forced) == limit and m & stay[p]:
+                            reduced = stay[p]
+                        elif paid == self.left and m & free[p]:
+                            reduced = m & free[p]
                         else:
-                            del todo[next_package]
-                            found = search(next_package, smallest, remaining, todo)
-                            if found:
-                                return found
-                del extra[p]
+                            continue
+                        if reduced != m:
+                            values[p] = reduced
+                            queue.append(p)
+                if not queue:
+                    break
+
+            # Once every forced choice is unique, all optional packages can
+            # stay: propagation checked them against every fixed endpoint.
+            pending = [p for p in forced if values[p].bit_count() > 1]
+            if not pending:
+                return {p: values[p].bit_length() - 1 for p in forced}
+            p = root if root in pending else min(pending, key=lambda q: values[q].bit_count())
+            bits = values[p]
+            options = targets if p == root else range(bits.bit_length() - 1, -1, -1)
+            for i in options:
+                if bits & (1 << i):
+                    child = values.copy()
+                    child[p] = 1 << i
+                    result = solve(child, [p])
+                    if result:
+                        return result
             return None
 
-        return search(root, targets, self.left, {})
+        return solve(domains, list(domains))
 
     def add(self, did, moves):
         for p, i in moves.items():
             if p[0] == "plain" or (p, i) not in self.opened:
                 self.left -= 1
                 self.opened.add((p, i))
+                if p[0] != "plain":
+                    self.free[p] |= 1 << i
             self.selected[did][p] = i
 
     def result(self, releases):
