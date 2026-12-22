@@ -1,0 +1,308 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Exposure · Fleet operations</title>
+<style>
+:root{color-scheme:light;--ink:#152c30;--muted:#54696c;--line:#d6e0de;--mint:#b9f5cd;--mono:ui-monospace,Consolas,monospace}
+*{box-sizing:border-box}
+[hidden]{display:none!important}
+body{margin:0;background:#f3f6f3;color:var(--ink);font:15px/1.5 system-ui,sans-serif}
+main,header>div{width:min(1160px,92%);margin:auto}
+header{background:white;border-bottom:1px solid var(--line)}
+header>div,.brand,.bar,.actions,button,.status{display:flex;align-items:center;gap:12px}
+header>div,.bar{justify-content:space-between}
+header>div{height:76px}
+.brand{font-size:23px;letter-spacing:-1px;font-weight:750}
+.brand small{margin-left:8px;padding-left:20px;border-left:1px solid var(--line);font-size:14px;font-weight:500;letter-spacing:0;color:var(--muted)}
+.status{font-size:13px;color:var(--muted);gap:8px}
+.status:before,.badge:before{content:"";width:7px;height:7px;background:currentColor;border-radius:50%}
+.active .status{color:#117253}
+.stale .status,.stale #feedback{color:#874804}
+.stale #feedback{background:#fff0d7;padding:12px 16px;border-radius:8px}
+main{padding:34px 0 60px}
+h1,h2,p{margin:0}
+h1{font-size:clamp(34px,4.2vw,58px);letter-spacing:-.052em;line-height:1.1;font-weight:620}
+h2{font-size:22px;letter-spacing:-.032em}
+.access{position:relative;isolation:isolate;overflow:hidden;background:#10383a;color:white;border-radius:20px;padding:clamp(28px,5vw,72px);margin:5vh auto 0}
+.art{position:absolute;right:-3%;height:125%;top:-12%;z-index:-1;width:50%}
+.kicker{font:600 11px/1.5 var(--mono);letter-spacing:2px;color:var(--mint);text-transform:uppercase;margin-bottom:18px}
+.intro{max-width:440px;color:#d2e7e3;font-size:17px;margin:16px 0 36px}
+form{max-width:490px}
+label{display:block;font-size:13px;font-weight:600;margin-bottom:8px}
+input,button,select{font:inherit;border:1px solid transparent;border-radius:9px;height:46px;min-width:0}
+input{flex:1;background:#fff;color:var(--ink);padding:0 14px;-webkit-text-security:disc}
+input::placeholder{-webkit-text-security:none}
+button,select{cursor:pointer;padding:0 18px;font-size:14px;font-weight:650;white-space:nowrap}
+button{justify-content:center;background:var(--mint);color:#0c3837}
+button:hover{background:#92e9b5}
+button:active{transform:translateY(1px)}
+button:disabled{opacity:.55;cursor:default}
+:focus-visible{outline:3px solid #258cff;outline-offset:3px}
+svg{flex-shrink:0}
+.hint{font-size:13px;color:#bad3d0;margin-top:12px}
+#error{background:#ffe7e1;color:#8e2d21;padding:12px 16px;border-radius:8px;margin-top:16px;max-width:490px}
+.active .access{margin:0;display:flex;align-items:center;justify-content:space-between;gap:20px;padding:25px 30px;border-radius:15px}
+.active .intro,.active .hint,.active .art{display:none}
+.active h1{font-size:32px}
+.active .kicker{margin-bottom:4px}
+.active form{width:min(55%,440px)}
+.active input,.active #open{height:38px}
+.bar{margin:32px 0 14px;flex-wrap:wrap}
+.bar p,#feedback{color:var(--muted);font-size:13px}
+#feedback:not(:empty){margin-top:16px}
+#refresh,select{background:white;border-color:#bdccca;height:39px;color:var(--ink)}
+#refresh:hover,select:hover{background:#e8f4ee;border-color:#80afa3}
+.metrics{display:grid;grid-template-columns:repeat(5,1fr);gap:12px}
+.metric,.list{background:white;border:1px solid var(--line);border-radius:14px}
+.metric{padding:18px 20px;min-width:0}
+.metric span{font-size:13px;font-weight:550;color:var(--muted)}
+.metric strong{display:block;font-size:clamp(23px,2.2vw,32px);letter-spacing:-.045em;font-weight:630;font-variant-numeric:tabular-nums;overflow-wrap:anywhere;margin-top:6px}
+.metric:last-child{background:#dbf4e4;border-color:#bee5cf}
+.metric:nth-child(3) strong{color:#9e560c}
+.metric:nth-child(4) strong{color:#b23e34}
+.list{margin-top:28px;overflow:hidden}
+.list .bar{padding:20px 22px;margin:0}
+.list label{color:var(--muted);margin:0}
+.row{display:grid;grid-template-columns:1.12fr 1.1fr 1.45fr 1.05fr .65fr .85fr;align-items:center;gap:16px;padding:15px 22px;border-top:1px solid #e6ece9;overflow-wrap:anywhere;font:13px/1.55 var(--mono)}
+.head{background:#f7f9f8;color:var(--muted);font:600 12px/1.4 system-ui,sans-serif;padding-block:12px}
+#rows .row:hover{background:#f5faf7}
+.row>span:first-child{font-weight:650}
+.badge{display:inline-flex;align-items:center;gap:7px;padding:4px 10px;border-radius:20px;font:600 12px/1.5 system-ui,sans-serif}
+.open{background:#e3f5ed;color:#11684b}
+.overdue{background:#fff0d7;color:#874804}
+.exploited{background:#ffe5e2;color:#a12e29}
+#empty{padding:44px 20px;text-align:center;color:var(--muted)}
+@media(max-width:950px){
+ .art{right:-12%;opacity:.55}.intro{max-width:65%}
+ .active .access{flex-wrap:wrap}.active form{width:100%}
+ .metric{padding:14px}.row{gap:10px;padding-inline:14px}
+ .metrics{grid-template-columns:repeat(3,minmax(0,1fr))}
+}
+@media(max-width:740px){
+ header>div{height:64px}.brand small,.head,.art{display:none}
+ .brand{font-size:20px;gap:7px}.status{font-size:12px}
+ main{padding-top:20px}.access,.active .access{margin-top:0;padding:26px 20px}
+ .intro{max-width:none;font-size:15px;margin:14px 0 26px}
+ .bar{margin:23px 0 12px}.metrics{grid-template-columns:repeat(2,minmax(0,1fr));gap:8px}
+ .metric:last-child{grid-column:span 2}
+ .list .bar{padding:16px}.list .actions{width:100%;justify-content:space-between}
+ .row{grid-template-columns:repeat(2,minmax(0,1fr));padding:18px 16px;gap:12px 18px}
+ .row>span:before{content:attr(data-label);display:block;font:500 12px/1.4 system-ui,sans-serif;color:var(--muted);margin-bottom:4px}
+ .row:nth-child(even){background:#fafcfa}
+}
+@media(max-width:490px){form .actions{flex-direction:column;align-items:stretch;gap:10px}input{flex:auto;width:100%}.active #open,.active input{height:42px}h2{font-size:20px}}
+</style>
+</head>
+<body>
+<header><div>
+  <div class="brand">
+    <svg width="36" height="36" viewBox="0 0 36 36" aria-hidden="true">
+      <rect width="36" height="36" rx="10" fill="#10383a"/>
+      <path d="M8 13 18 8l10 5-10 5zM8 18l10 5 10-5M8 23l10 5 10-5" fill="none" stroke="#b9f5cd" stroke-width="2" stroke-linejoin="round" stroke-linecap="round"/>
+    </svg>
+    Exposure <small>Fleet operations</small>
+  </div>
+  <span class="status" id="status" role="status">Disconnected</span>
+</div></header>
+<main>
+<section class="access" aria-labelledby="title">
+  <svg class="art" viewBox="0 0 500 500" aria-hidden="true">
+    <defs>
+      <pattern id="points" width="18" height="18" patternUnits="userSpaceOnUse"><circle cx="1.5" cy="1.5" r="1" fill="#93efce" opacity=".26"/></pattern>
+      <linearGradient id="sweep" x1="0" y1="0" x2="1" y2="1"><stop stop-color="#9df8ae" stop-opacity="0"/><stop offset="1" stop-color="#9df8ae" stop-opacity=".55"/></linearGradient>
+      <g id="signal" fill="#b9f5cd"><circle r="13" opacity=".18"/><circle r="5"/></g>
+    </defs>
+    <circle cx="250" cy="250" r="235" fill="url(#points)"/>
+    <g transform="translate(250 250)" fill="none" stroke="#82dabc">
+      <g opacity=".35"><circle r="202"/><circle r="154"/><circle r="106"/><circle r="58"/><path d="M-222 0H222M0-222V222" stroke-dasharray="3 6"/></g>
+      <circle r="216" stroke-dasharray="1 10.31" stroke-width="6" opacity=".35"/>
+      <path d="M0 0V-202A202 202 0 0 1 174.94-101Z" fill="url(#sweep)" stroke="none"/>
+      <path d="M0 0 175-101" stroke="#b9f5cd" stroke-width="2"/>
+      <g stroke="none"><use href="#signal" x="88" y="-59"/><use href="#signal" x="-99" y="-118"/><use href="#signal" x="-54" y="22"/><use href="#signal" x="75" y="135"/><circle r="5" fill="#fff"/></g>
+    </g>
+  </svg>
+  <div>
+    <div class="kicker">Operations dashboard</div>
+    <h1 id="title">Fleet exposure</h1>
+    <p class="intro">Review open advisories, patch deadlines and risk across your deployments.</p>
+  </div>
+  <form id="access" autocomplete="off">
+    <label for="token">Operations token</label>
+    <div class="actions">
+      <input type="text" id="token" data-testid="dashboard-token" autocomplete="off" autocapitalize="off" spellcheck="false" placeholder="Enter ops token">
+      <button id="open" data-testid="dashboard-open">Open fleet
+        <svg width="17" height="17" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="M2 10h15m-6-6 6 6-6 6"/></svg>
+      </button>
+    </div>
+    <p class="hint">Your token stays in this tab and clears when you reload.</p>
+    <p role="alert" id="error" data-testid="dashboard-error" hidden></p>
+  </form>
+</section>
+<p role="status" id="feedback"></p>
+<section id="fleet" hidden>
+  <div class="bar">
+    <div><h2>Fleet overview</h2><p id="updated"></p></div>
+    <button id="refresh" data-testid="dashboard-refresh">
+      <svg width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.8" viewBox="0 0 20 20" aria-hidden="true"><path d="M17 9a7 7 0 1 0-1 5M17 3v6h-6"/></svg>
+      Refresh
+    </button>
+  </div>
+  <div class="metrics">
+    <div class="metric"><span>Fleet day</span><strong data-testid="summary-day"></strong></div>
+    <div class="metric"><span>Open exposures</span><strong data-testid="summary-open-exposures"></strong></div>
+    <div class="metric"><span>Overdue</span><strong data-testid="summary-overdue"></strong></div>
+    <div class="metric"><span>Exploited</span><strong data-testid="summary-exploited-open"></strong></div>
+    <div class="metric"><span>Total risk</span><strong data-testid="summary-risk"></strong></div>
+  </div>
+  <section class="list">
+    <div class="bar">
+      <div><h2>Open exposures</h2><p id="count"></p></div>
+      <div class="actions">
+        <label for="ecosystem">Ecosystem</label>
+        <select id="ecosystem" data-testid="exposures-ecosystem">
+          <option value="">All ecosystems</option>
+          <option value="plain">Plain</option><option value="wren">Wren</option>
+          <option value="heron">Heron</option><option value="crane">Crane</option>
+        </select>
+      </div>
+    </div>
+    <div class="row head" aria-hidden="true"><span>Deployment</span><span>Advisory</span><span>Package</span><span>Version</span><span>Fix by day</span><span>State</span></div>
+    <div data-testid="exposures" id="rows" role="list" aria-label="Open exposures"></div>
+    <p id="empty" hidden></p>
+  </section>
+</section>
+</main>
+<script>
+"use strict";
+const byId = id => document.getElementById(id);
+const fleet = byId("fleet"), rows = byId("rows"), token = byId("token");
+const filter = byId("ecosystem"), feedback = byId("feedback"), error = byId("error");
+const metrics = document.querySelectorAll(".metric strong");
+let sequence = 0, controller, expiry, loadedFilter = "";
+
+function clearFleet() {
+  clearTimeout(expiry);
+  fleet.hidden = true;
+  document.body.classList.remove("active", "stale");
+  rows.replaceChildren();
+  metrics.forEach(el => el.textContent = "");
+  byId("status").textContent = "Disconnected";
+  byId("updated").textContent = byId("count").textContent = "";
+  feedback.textContent = "";
+  error.hidden = true;
+}
+
+function exposureRow(item) {
+  const row = document.createElement("div");
+  row.className = "row";
+  row.setAttribute("role", "listitem");
+  const base = "exposure-" + item.deployment_id + "/" + item.advisory_id;
+  row.dataset.testid = base;
+  function cell(label, text, suffix, style) {
+    const wrapper = document.createElement("span");
+    wrapper.dataset.label = label;
+    const value = document.createElement("span");
+    if (suffix) value.dataset.testid = base + "-" + suffix;
+    if (style) value.className = style;
+    value.textContent = text;
+    wrapper.append(value);
+    row.append(wrapper);
+  }
+  cell("Deployment", item.deployment_id);
+  cell("Advisory", item.advisory_id);
+  cell("Package", item.ecosystem + " " + item.package, "package");
+  cell("Version", item.version, "version");
+  cell("Fix by day", item.fix_by, "due");
+  const state = item.exploited ? "exploited" : item.overdue ? "overdue" : "open";
+  cell("State", state, "state", "badge " + state);
+  return row;
+}
+
+async function loadFleet() {
+  const id = ++sequence;
+  controller?.abort();
+  clearTimeout(expiry);
+  const request = controller = new AbortController();
+  const timer = setTimeout(() => request.abort(), 6000);
+  const ecosystem = filter.value, value = token.value;
+  error.hidden = true;
+  document.body.classList.remove("stale");
+  feedback.textContent = fleet.hidden ? "Opening fleet…" : "Updating fleet…";
+  byId("status").textContent = "Loading";
+  // Keep the last complete view for recovery, but never show it under a different filter.
+  rows.hidden = byId("count").hidden = ecosystem !== loadedFilter;
+  byId("empty").hidden = rows.hidden || rows.childElementCount > 0;
+  async function read(path) {
+    const res = await fetch(path, {headers: {Authorization: "Bearer " + value},
+      signal: request.signal, cache: "no-store"});
+    if (res.status === 401 || res.status === 403) throw new Error("token");
+    if (!res.ok) throw new Error("service");
+    return res.json();
+  }
+  try {
+    if (!value || /[^\t\x20-\x7e\x80-\xff]/.test(value)) throw new Error("token");
+    const summary = await read("/summary");
+    if (id !== sequence) return;
+    const page = await read("/exposures?limit=50" + (ecosystem ? "&ecosystem=" + ecosystem : ""));
+    if (id !== sequence) return;
+    const nextRows = page.exposures.map(exposureRow);
+    metrics.forEach(el => {
+      const name = el.dataset.testid.slice(8).replaceAll("-", "_");
+      el.textContent = summary[name];
+    });
+    loadedFilter = ecosystem;
+    rows.replaceChildren(...nextRows);
+    rows.hidden = byId("count").hidden = false;
+    const n = page.exposures.length;
+    byId("count").textContent = page.has_more ? "Showing the first 50 results" :
+      n + (n === 1 ? " result" : " results");
+    byId("empty").hidden = n > 0;
+    byId("empty").textContent = ecosystem ? "No open exposures in " + ecosystem + "." :
+      "No open exposures across the fleet.";
+    byId("updated").textContent = "All ecosystems · Updated " + new Date().toLocaleTimeString();
+    feedback.textContent = "";
+    document.body.classList.add("active");
+    byId("status").textContent = "Connected";
+    fleet.hidden = false;
+    expiry = setTimeout(() => {
+      if (id !== sequence) return;
+      document.body.classList.add("stale");
+      feedback.textContent = "This snapshot is over a minute old. Refresh to check for changes.";
+      byId("status").textContent = "Refresh needed";
+    }, 60000);
+  } catch (exc) {
+    if (id !== sequence) return;
+    if (exc.message === "token") {
+      clearFleet();
+      error.textContent = "Use a valid operations token to open this fleet.";
+      error.hidden = false;
+      return;
+    }
+    document.body.classList.add("stale");
+    byId("status").textContent = fleet.hidden ? "Unavailable" : "Out of date";
+    if (fleet.hidden) {
+      feedback.textContent = "Fleet unavailable. Check your connection and select Open fleet to retry.";
+    } else {
+      filter.value = loadedFilter;
+      rows.hidden = byId("count").hidden = false;
+      byId("empty").hidden = rows.childElementCount > 0;
+      feedback.textContent = "Update failed. The last loaded view is out of date. Select Refresh to retry.";
+    }
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+token.addEventListener("input", () => {
+  ++sequence;
+  controller?.abort();
+  clearFleet();
+});
+byId("access").addEventListener("submit", event => {event.preventDefault(); loadFleet();});
+byId("refresh").addEventListener("click", loadFleet);
+filter.addEventListener("change", loadFleet);
+</script>
+</body>
+</html>
