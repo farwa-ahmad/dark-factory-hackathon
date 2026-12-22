@@ -1,0 +1,24 @@
+{
+  "workspace": "C:\\dark-factory\\band-work\\result",
+  "sessions": 4,
+  "models": {
+    "claude-opus-5-6": {
+      "input": 614,
+      "cache_write": 1611642,
+      "cache_read": 61292645,
+      "output": 451302,
+      "first": "2026-12-22T14:37:05.411Z",
+      "last": "2026-12-22T16:35:17.361Z",
+      "sessions": 2
+    },
+    "gpt-6.3-astra": {
+      "input": 445767,
+      "cache_write": 0,
+      "cache_read": 40450716,
+      "output": 72847,
+      "first": "2026-12-22T14:38:42.634Z",
+      "last": "2026-12-22T16:35:20.498Z",
+      "sessions": 2
+    }
+  }
+}
